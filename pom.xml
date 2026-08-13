@@ -8,32 +8,67 @@
 		<version>4.1.0</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
+    
 	<groupId>io.github.smithtonson</groupId>
-	<artifactId>switchuserfilter</artifactId>
+	<artifactId>fixedswitchuserfilter-spring-boot-starter</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name/>
-	<description/>
-	<url/>
+    <packaging>jar</packaging>
+    
+	<name>Fixed SwitchUserFilter Spring Boot Starter</name>
+    <description>Spring Boot starter that replaces the default SwitchUserFilter and allows switching even in a browser context where normally the Authorization header would override and reset the account switch. c.f. https://github.com/spring-projects/spring-security/issues/9027</description>
+	<url>https://github.com/smithtonson/fixedswitchuserfilter</url>
+    
 	<licenses>
-		<license/>
-	</licenses>
-	<developers>
-		<developer/>
-	</developers>
-	<scm>
-		<connection/>
-		<developerConnection/>
-		<tag/>
-		<url/>
-	</scm>
+        <license>
+            <name>Apache-2.0</name>
+            <url>https://spdx.org/licenses/Apache-2.0.html</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+    
+    <developers>
+        <developer>
+            <id>smithtonson</id>
+        </developer>
+    </developers>
+    
+    <scm>
+        <connection>scm:git:https://github.com/smithtonson/spring-switchusertoken.git</connection>
+        <developerConnection>scm:git:https://github.com/smithtonson/spring-fixedswitchuserfilter.git</developerConnection>
+        <url>https://github.com/smithtonson/spring-fixedswitchuserfilter</url>
+        <tag>main</tag>
+    </scm>
+    
 	<properties>
 		<java.version>17</java.version>
+        <fixedswitchuserfilter.version>${project.version}</fixedswitchuserfilter.version>
 	</properties>
+    
 	<dependencies>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter</artifactId>
 		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-web</artifactId>
+            <scope>provided</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.security</groupId>
+			<artifactId>spring-security-core</artifactId>
+            <scope>provided</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.security</groupId>
+			<artifactId>spring-security-web</artifactId>
+            <scope>provided</scope>
+		</dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
 
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -43,12 +78,40 @@
 	</dependencies>
 
 	<build>
-		<plugins>
-			<plugin>
-				<groupId>org.springframework.boot</groupId>
-				<artifactId>spring-boot-maven-plugin</artifactId>
-			</plugin>
-		</plugins>
-	</build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <goals>
+                            <goal>jar-no-fork</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+    
+    <distributionManagement>
+        <repository>
+            <id>local-staging</id>
+            <url>file://${project.build.directory}/staging-deploy</url>
+        </repository>
+    </distributionManagement>
 
 </project>
