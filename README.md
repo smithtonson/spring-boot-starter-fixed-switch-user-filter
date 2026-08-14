@@ -5,18 +5,18 @@ Spring Security's `SwitchUserFilter`, fixing user-switching in browser contexts
 where the `Authorization` header would otherwise override and reset the
 impersonation.
 
-> **Fixes:** [spring-projects/spring-security#9027](https://github.com/spring-projects/spring-security/issues/9027)
+**Fixes:** [spring-projects/spring-security#9027](https://github.com/spring-projects/spring-security/issues/9027)
 
 ---
 
 Spring Security's built-in `SwitchUserFilter` lets privileged users 
-(e.g., `ROLE_ADMIN`) impersonate other users — similar to Unix's `su`.
+(e.g. `ROLE_ADMIN`) impersonate other users — similar to Unix's `su`.
 However, in browser-based applications that use header-based authentication 
 (Basic Auth or Bearer tokens), every subsequent request carries the original 
 `Authorization` header by design. Standard security filters process that header
 and reset the `SecurityContext` back to the original user, **undoing the switch on every request**.
 
-## The Fix
+## Overriding the Standard SwitchUserFilter
 
 This library solves the problem with two components:
 
@@ -58,12 +58,12 @@ This library is a Spring Boot starter. When it is on the classpath, it automatic
 
 ### Override behaviour
 
-| You want to… | Do this |
-|---|---|
-| Disable everything | `spring.security.switch-user.enabled=false` |
+| You want to...                                            | Do this |
+|-----------------------------------------------------------|---------|
+| Disable everything                                        | `spring.security.switch-user.enabled=false` |
 | Keep the filter but configure the security chain yourself | Declare your own `@Bean("switchUserSecurityFilterChain")` |
-| Fully customise the filter | Declare your own `FixedSwitchUserFilter` bean |
-| Keep using Spring's `SwitchUserFilter` | Declare a `SwitchUserFilter` bean |
+| Fully customise the filter                                | Declare your own `FixedSwitchUserFilter` bean |
+| Keep using Spring's `SwitchUserFilter`                    | Declare a `SwitchUserFilter` bean |
 
 ---
 
@@ -83,9 +83,9 @@ Add the dependency to your `pom.xml`:
 
 ## Usage
 
-### Zero-configuration (recommended)
+### Zero-configuration
 
-With the starter on the classpath and a `UserDetailsService` bean in your context, everything is auto-configured. The `FixedSwitchUserFilter` bean and its `SecurityFilterChain` are created automatically from the properties below. No additional code is required.
+With the starter on the classpath and a `UserDetailsService` bean in your context, everything is auto-configured. The `FixedSwitchUserFilter` bean and its `SecurityFilterChain` are created automatically from the properties below.
 
 ### Manual configuration
 
@@ -98,11 +98,10 @@ public class SecurityConfig {
 
     @Bean
     public FixedSwitchUserFilter switchUserFilter(UserDetailsService userDetailsService) {
-        FixedSwitchUserFilter filter = new FixedSwitchUserFilter();
-        filter.setUserDetailsService(userDetailsService);
-        filter.setTargetUrl("/");
-        filter.setSwitchFailureUrl("/switch-error");  // optional
-        return filter;
+        return new FixedSwitchUserFilter()
+            .setUserDetailsService(userDetailsService);
+            .setTargetUrl("/");
+            .setSwitchFailureUrl("/switch-error");  // optional
     }
 
     @Bean
@@ -145,64 +144,37 @@ The currently switched user hits the exit URL to revert back to the original adm
 
 All properties can be set in `application.properties` or `application.yml`:
 
-| Property | Default | Description |
-|---|---|---|
-| `spring.security.switch-user.enabled` | `true` | Set to `false` to disable all auto-configuration |
-| `spring.security.switch-user.switch-url` | `/login/impersonate` | URL that triggers a user switch |
-| `spring.security.switch-user.exit-url` | `/logout/impersonate` | URL that exits the current switch |
-| `spring.security.switch-user.target-url` | `/` | Redirect after a successful switch or exit |
-| `spring.security.switch-user.failure-url` | *(write error to response)* | Redirect when a switch fails |
-| `spring.security.switch-user.username-parameter` | `username` | Request parameter containing the target username |
-| `spring.security.switch-user.switch-authority-role` | `ROLE_PREVIOUS_ADMINISTRATOR` | Authority role embedded in the switched token to enable exit |
-| `spring.security.switch-user.required-role` | `ROLE_ADMIN` | Role required to access the switch URL (auto-configured chain only) |
+| Property                                              | Default                       | Description |
+|-------------------------------------------------------|-------------------------------|-------------|
+| `spring.security.switch-user.enabled`                 | `true`                        | Set to `false` to disable all auto-configuration |
+| `spring.security.switch-user.switch-url`              | `/login/impersonate`          | URL that triggers a user switch |
+| `spring.security.switch-user.exit-url`                | `/logout/impersonate`         | URL that exits the current switch |
+| `spring.security.switch-user.target-url`              | `/`                           | Redirect after a successful switch or exit |
+| `spring.security.switch-user.failure-url`             | *(write error to response)*   | Redirect when a switch fails |
+| `spring.security.switch-user.username-parameter`      | `username`                    | Request parameter containing the target username |
+| `spring.security.switch-user.switch-authority-role`   | `ROLE_PREVIOUS_ADMINISTRATOR` | Authority role embedded in the switched token to enable exit |
+| `spring.security.switch-user.required-role`           | `ROLE_ADMIN`                  | Role required to access the switch URL (auto-configured chain only) |
 
 ### Filter bean setters
 
 When using manual configuration, all of these setters are available on `FixedSwitchUserFilter`:
 
-| Setter | Default | Description |
-|---|---|---|
-| `setUserDetailsService(UserDetailsService)` | *(required)* | Service to load target user details |
-| `setTargetUrl(String)` | *(required unless `setSuccessHandler` used)* | Redirect URL after successful switch or exit |
-| `setSuccessHandler(AuthenticationSuccessHandler)` | — | Custom handler for switch/exit success; mutually exclusive with `targetUrl` |
-| `setSwitchFailureUrl(String)` | *(write error to response)* | Redirect URL when switch fails |
-| `setFailureHandler(AuthenticationFailureHandler)` | — | Custom handler for switch failure; mutually exclusive with `switchFailureUrl` |
-| `setSwitchUserUrl(String)` | `/login/impersonate` | URL that triggers a user switch |
-| `setSwitchUserMatcher(RequestMatcher)` | — | Custom matcher for the switch URL |
-| `setExitUserUrl(String)` | `/logout/impersonate` | URL that triggers exit from impersonation |
-| `setExitUserMatcher(RequestMatcher)` | — | Custom matcher for the exit URL |
-| `setUsernameParameter(String)` | `username` | Request parameter name containing the target username |
-| `setSwitchAuthorityRole(String)` | `ROLE_PREVIOUS_ADMINISTRATOR` | Authority role name embedded in the token to track the original user |
-| `setSwitchUserAuthorityChanger(SwitchUserAuthorityChanger)` | — | Hook to customise the authorities granted to the switched user |
-| `setUserDetailsChecker(UserDetailsChecker)` | `AccountStatusUserDetailsChecker` | Validates the target account is active, non-locked, etc. |
-| `setAuthenticationDetailsSource(AuthenticationDetailsSource)` | `WebAuthenticationDetailsSource` | Builds authentication details from the request |
-
----
-
-## How It Works Internally
-
-```
-Incoming Request
-      │
-      ▼
-FixedSwitchUserFilter.doFilter()
-      │
-      ├─ POST /login/impersonate?username=X
-      │       Load user X via UserDetailsService
-      │       Validate account status
-      │       Embed current (admin) Authentication in SwitchUserGrantedAuthority
-      │       Wrap everything in SwitchUserToken  ← key fix: not UsernamePasswordAuthenticationToken
-      │       Update SecurityContext → redirect
-      │
-      ├─ GET /logout/impersonate
-      │       Find SwitchUserGrantedAuthority in current token's authorities
-      │       Extract the stored original Authentication
-      │       Restore to SecurityContext → redirect
-      │
-      └─ Any other URL → pass through to the rest of the filter chain
-```
-
----
+| Setter                                                        | Default                                       | Description |
+|---------------------------------------------------------------|-----------------------------------------------|-------------|
+| `setUserDetailsService(UserDetailsService)`                   | *(required)*                                  | Service to load target user details |
+| `setTargetUrl(String)`                                        | *(required unless `setSuccessHandler` used)*  | Redirect URL after successful switch or exit |
+| `setSuccessHandler(AuthenticationSuccessHandler)`             | —                                             | Custom handler for switch/exit success; mutually exclusive with `targetUrl` |
+| `setSwitchFailureUrl(String)`                                 | *(write error to response)*                   | Redirect URL when switch fails |
+| `setFailureHandler(AuthenticationFailureHandler)`             | —                                             | Custom handler for switch failure; mutually exclusive with `switchFailureUrl` |
+| `setSwitchUserUrl(String)`                                    | `/login/impersonate`                          | URL that triggers a user switch |
+| `setSwitchUserMatcher(RequestMatcher)`                        | —                                             | Custom matcher for the switch URL |
+| `setExitUserUrl(String)`                                      | `/logout/impersonate`                         | URL that triggers exit from impersonation |
+| `setExitUserMatcher(RequestMatcher)`                          | —                                             | Custom matcher for the exit URL |
+| `setUsernameParameter(String)`                                | `username`                                    | Request parameter name containing the target username |
+| `setSwitchAuthorityRole(String)`                              | `ROLE_PREVIOUS_ADMINISTRATOR`                 | Authority role name embedded in the token to track the original user |
+| `setSwitchUserAuthorityChanger(SwitchUserAuthorityChanger)`   | —                                             | Hook to customise the authorities granted to the switched user |
+| `setUserDetailsChecker(UserDetailsChecker)`                   | `AccountStatusUserDetailsChecker`             | Validates the target account is active, non-locked, etc. |
+| `setAuthenticationDetailsSource(AuthenticationDetailsSource)` | `WebAuthenticationDetailsSource`              | Builds authentication details from the request |
 
 ## License
 
