@@ -1,5 +1,6 @@
 package io.github.smithtonson.switchuserfilter.autoconfigure;
 
+import org.springframework.http.HttpMethod;
 import io.github.smithtonson.switchuserfilter.FixedSwitchUserFilter;
 
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -53,7 +54,7 @@ public class FixedSwitchUserFilterAutoConfiguration {
      *
      * <p>This bean is skipped if any {@link FixedSwitchUserFilter} or
      * {@link SwitchUserFilter} bean is already present in the context, allowing
-     * full manual control when needed.
+     * full manual control when needed
      */
     @Bean
     @ConditionalOnMissingBean({FixedSwitchUserFilter.class, SwitchUserFilter.class})
@@ -80,7 +81,7 @@ public class FixedSwitchUserFilterAutoConfiguration {
     /**
      * Inner configuration that registers a {@link SecurityFilterChain} for the switch-user
      * endpoints. Activated only when {@code spring-security-config} (and therefore
-     * {@link HttpSecurity}) is on the classpath — i.e. when the consuming application
+     * {@link HttpSecurity}) is on the classpath. i.e. when the consuming application
      * has {@code spring-boot-starter-security} or equivalent on its classpath.
      *
      * <p>The filter chain:
@@ -94,7 +95,7 @@ public class FixedSwitchUserFilterAutoConfiguration {
      *       that Spring Security's authorization decisions are applied first.</li>
      * </ul>
      *
-     * <p>Override the {@code switchUserSecurityFilterChain} bean to customise security
+     * <p>Override the {@code switchUserSecurityFilterChain} bean to customize security
      * constraints or filter ordering for these URLs.
      */
     @Configuration(proxyBeanMethods = false)
@@ -113,10 +114,11 @@ public class FixedSwitchUserFilterAutoConfiguration {
             http
                 .securityMatcher(properties.getSwitchUrl(), properties.getExitUrl())
                 .authorizeHttpRequests(auth -> auth
-                    .requestMatchers(properties.getSwitchUrl())
+                    .requestMatchers(HttpMethod.POST, properties.getSwitchUrl())
                         .hasRole(stripRolePrefix(properties.getRequiredRole()))
-                    .requestMatchers(properties.getExitUrl())
+                    .requestMatchers(HttpMethod.POST, properties.getExitUrl())
                         .authenticated()
+                    .anyRequest().denyAll()
                 )
                 .addFilterAfter(switchUserFilter, AuthorizationFilter.class);
 

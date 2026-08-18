@@ -51,7 +51,7 @@ public class FixedSwitchUserFilterProperties {
 
     /**
      * Role required to access the switch URL.
-     * The {@code ROLE_} prefix is optional — it will be stripped automatically when applying
+     * The {@code ROLE_} prefix is optional - it will be stripped automatically when applying
      * {@code hasRole()} semantics in the auto-configured {@code SecurityFilterChain}.
      */
     private String requiredRole = "ROLE_ADMIN";

@@ -1,14 +1,5 @@
 package io.github.smithtonson.switchuserfilter;
 
-import org.springframework.security.authentication.AccountExpiredException;
-import org.springframework.security.authentication.CredentialsExpiredException;
-import org.springframework.security.authentication.DisabledException;
-import org.springframework.security.authentication.LockedException;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
-import org.springframework.security.web.authentication.AuthenticationFailureHandler;
-import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
-import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
-
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -21,12 +12,15 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.BeansException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.context.MessageSource;
 import org.springframework.context.MessageSourceAware;
 import org.springframework.context.support.MessageSourceAccessor;
+import org.springframework.core.log.LogMessage;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AccountStatusUserDetailsChecker;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.authentication.AuthenticationDetailsSource;
@@ -34,109 +28,109 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.SpringSecurityMessageSource;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsChecker;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.web.authentication.*;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.security.web.authentication.switchuser.AuthenticationSwitchUserEvent;
 import org.springframework.security.web.authentication.switchuser.SwitchUserAuthorityChanger;
 import org.springframework.security.web.authentication.switchuser.SwitchUserGrantedAuthority;
-import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.util.UrlUtils;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.util.Assert;
 import org.springframework.web.filter.GenericFilterBean;
 
+import static org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.pathPattern;
+
 /**
  * Switch User processing filter responsible for user context switching.
- * <p>
- * This filter is similar to Unix 'su' however for Spring Security-managed web
- * applications. A common use-case for this feature is the ability to allow
- * higher-authority users (e.g. ROLE_ADMIN) to switch to a regular user (e.g.
- * ROLE_USER).
- * <p>
- * This filter assumes that the user performing the switch will be required to
- * be logged in as normal (i.e. as a ROLE_ADMIN user). The user will then access
- * a page/controller that enables the administrator to specify who they wish to
- * become (see <code>switchUserUrl</code>).
- * <p>
- * <b>Note: This URL will be required to have appropriate security constraints
- * configured so that only users of that role can access it (e.g.
- * ROLE_ADMIN).</b>
- * <p>
- * On a successful switch, the user's <code>SecurityContext</code> will be
- * updated to reflect the specified user and will also contain an additional
- * {@link org.springframework.security.web.authentication.switchuser.SwitchUserGrantedAuthority}
- * which contains the original user. Before switching, a check will be made on
- * whether the user is already currently switched, and any current switch will
- * be exited to prevent "nested" switches.
- * <p>
- * To 'exit' from a user context, the user needs to access a URL (see
- * <code>exitUserUrl</code>) that will switch back to the original user as
- * identified by the <code>ROLE_PREVIOUS_ADMINISTRATOR</code>.
- * <p>
- * To configure the Switch User Processing Filter, create a bean definition for
- * the Switch User processing filter and add to the filterChainProxy. Note that
- * the filter must come
- * <b>after</b> the <code>FilterSecurityInteceptor</code> in the chain, in order to
- * apply the correct constraints to the <code>switchUserUrl</code>. Example:
- * <p>
- * <pre>
- * &lt;bean id="switchUserProcessingFilter"
- * class="org.springframework.security.web.authentication.switchuser.SwitchUserFilter"&gt;
- * &lt;property name="userDetailsService" ref="userDetailsService" /&gt;
- * &lt;property name="switchUserUrl" value="/login/impersonate" /&gt;
- * &lt;property name="exitUserUrl" value="/logout/impersonate" /&gt;
- * &lt;property name="targetUrl" value="/index.jsp" /&gt; &lt;/bean&gt;
- * </pre>
  *
- * @author Mark St.Godard
+ * <p>This filter is a maintained fork of Spring Security's {@code SwitchUserFilter},
+ * rebased from Spring Security 7.1.0. The sole intended difference from upstream
+ * is the use of {@link SwitchUserToken} in place of
+ * {@code UsernamePasswordAuthenticationToken} when creating the switched-user
+ * authentication token. This prevents standard header-based authentication filters
+ * (e.g. {@code BasicAuthenticationFilter}, {@code BearerTokenAuthenticationFilter})
+ * from recognising and overwriting the switched context on subsequent requests.
  *
+ * <p>See <a href="https://github.com/spring-projects/spring-security/issues/9027">
+ * spring-security#9027</a> for the issue discussion and why this is required
+ * instead of adding a PR to the main project.
+ *
+ * <p>Additional security improvement over upstream: on exit, the original user is
+ * reloaded from the {@link UserDetailsService} and re-validated via the
+ * {@link UserDetailsChecker} before their authentication is restored. This prevents
+ * a stale token from reinstating revoked authorities or re-enabling a disabled
+ * account.
+ *
+ * @author Mark St.Godard (original upstream)
+ * @author smithtonson
  * @see SwitchUserGrantedAuthority
+ * @see SwitchUserToken
  */
 public class FixedSwitchUserFilter extends GenericFilterBean
     implements ApplicationEventPublisherAware, MessageSourceAware {
-    // ~ Static fields/initializers
-    // =====================================================================================
 
     public static final String SPRING_SECURITY_SWITCH_USERNAME_KEY = "username";
+
     public static final String ROLE_PREVIOUS_ADMINISTRATOR = "ROLE_PREVIOUS_ADMINISTRATOR";
 
-    // ~ Instance fields
-    // ================================================================================================
-    private ApplicationEventPublisher eventPublisher;
-    private AuthenticationDetailsSource<HttpServletRequest, ?> authenticationDetailsSource = new WebAuthenticationDetailsSource();
+    private SecurityContextHolderStrategy securityContextHolderStrategy = SecurityContextHolder
+        .getContextHolderStrategy();
+
+    private @Nullable ApplicationEventPublisher eventPublisher;
+
+    private AuthenticationDetailsSource<HttpServletRequest, ?> authenticationDetailsSource =
+        new WebAuthenticationDetailsSource();
+
     protected MessageSourceAccessor messages = SpringSecurityMessageSource.getAccessor();
+
     private RequestMatcher exitUserMatcher = createMatcher("/logout/impersonate");
+
     private RequestMatcher switchUserMatcher = createMatcher("/login/impersonate");
-    private String targetUrl;
-    private String switchFailureUrl;
+
+    private @Nullable String targetUrl;
+
+    private @Nullable String switchFailureUrl;
+
     private String usernameParameter = SPRING_SECURITY_SWITCH_USERNAME_KEY;
+
     private String switchAuthorityRole = ROLE_PREVIOUS_ADMINISTRATOR;
-    private SwitchUserAuthorityChanger switchUserAuthorityChanger;
+
+    private @Nullable SwitchUserAuthorityChanger switchUserAuthorityChanger;
+
     private UserDetailsService userDetailsService;
+
     private UserDetailsChecker userDetailsChecker = new AccountStatusUserDetailsChecker();
+
     private AuthenticationSuccessHandler successHandler;
+
     private AuthenticationFailureHandler failureHandler;
 
-    // ~ Methods
-    // ========================================================================================================
+    private SecurityContextRepository securityContextRepository = new HttpSessionSecurityContextRepository();
+
     @Override
     public void afterPropertiesSet() {
         Assert.notNull(this.userDetailsService, "userDetailsService must be specified");
         Assert.isTrue(this.successHandler != null || this.targetUrl != null,
                       "You must set either a successHandler or the targetUrl");
-
         if (this.targetUrl != null) {
             Assert.isNull(this.successHandler, "You cannot set both successHandler and targetUrl");
             this.successHandler = new SimpleUrlAuthenticationSuccessHandler(this.targetUrl);
         }
-
         if (this.failureHandler == null) {
-            this.failureHandler = this.switchFailureUrl == null
-                ? new SimpleUrlAuthenticationFailureHandler()
-                : new SimpleUrlAuthenticationFailureHandler(this.switchFailureUrl);
+            this.failureHandler = (this.switchFailureUrl != null)
+                ? new SimpleUrlAuthenticationFailureHandler(this.switchFailureUrl)
+                : new SimpleUrlAuthenticationFailureHandler();
         }
         else {
             Assert.isNull(this.switchFailureUrl,
@@ -145,269 +139,184 @@ public class FixedSwitchUserFilter extends GenericFilterBean
     }
 
     @Override
-    public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain)
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
         throws IOException, ServletException {
-        HttpServletRequest request = (HttpServletRequest) req;
-        HttpServletResponse response = (HttpServletResponse) res;
+        doFilter((HttpServletRequest) request, (HttpServletResponse) response, chain);
+    }
 
-        // check for switch or exit request
+    private void doFilter(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+        throws IOException, ServletException {
         if (requiresSwitchUser(request)) {
-            // if set, attempt switch and store original
             try {
                 Authentication targetUser = attemptSwitchUser(request);
-
-                // update the current context to the new target user
-                SecurityContextHolder.getContext().setAuthentication(targetUser);
-
-                // redirect to target url
-                this.successHandler.onAuthenticationSuccess(request, response,
-                                                            targetUser);
+                SecurityContext context = this.securityContextHolderStrategy.createEmptyContext();
+                context.setAuthentication(targetUser);
+                this.securityContextHolderStrategy.setContext(context);
+                this.logger.debug(LogMessage.format("Set SecurityContextHolder to %s", targetUser));
+                this.securityContextRepository.saveContext(context, request, response);
+                this.successHandler.onAuthenticationSuccess(request, response, targetUser);
             }
-            catch (AuthenticationException e) {
-                this.logger.debug("Switch User failed", e);
-                this.failureHandler.onAuthenticationFailure(request, response, e);
+            catch (AuthenticationException ex) {
+                this.logger.debug("Failed to switch user", ex);
+                this.failureHandler.onAuthenticationFailure(request, response, ex);
             }
-
             return;
         }
-        else if (requiresExitUser(request)) {
-            // get the original authentication object (if exists)
+        if (requiresExitUser(request)) {
             Authentication originalUser = attemptExitUser(request);
-
-            // update the current context back to the original user
-            SecurityContextHolder.getContext().setAuthentication(originalUser);
-
-            // redirect to target url
+            SecurityContext context = this.securityContextHolderStrategy.createEmptyContext();
+            context.setAuthentication(originalUser);
+            this.securityContextHolderStrategy.setContext(context);
+            this.logger.debug(LogMessage.format("Set SecurityContextHolder to %s", originalUser));
+            this.securityContextRepository.saveContext(context, request, response);
             this.successHandler.onAuthenticationSuccess(request, response, originalUser);
-
             return;
         }
-
+        this.logger.trace(LogMessage.format(
+            "Did not attempt to switch user since request did not match [%s] or [%s]",
+            this.switchUserMatcher, this.exitUserMatcher));
         chain.doFilter(request, response);
     }
 
     /**
-     * Attempt to switch to another user.If the user does not exist or is not
-     * active, return null.
+     * Attempt to switch to another user. If the user does not exist or is not active,
+     * an {@link AuthenticationException} is thrown.
      *
-     * @param request The http servlet request
-     *
-     * @return The new <code>Authentication</code> request if successfully
-     * switched to another user, <code>null</code> otherwise.
-     *
-     * @throws UsernameNotFoundException If the target user is not found.
-     * @throws LockedException if the account is locked.
-     * @throws DisabledException If the target user is disabled.
-     * @throws AccountExpiredException If the target user account is expired.
-     * @throws CredentialsExpiredException If the target user credentials are
-     * expired.
+     * @param request the HTTP servlet request
+     * @return the new {@link Authentication} for the switched-to user
+     * @throws AuthenticationException if the switch fails
      */
-    protected Authentication attemptSwitchUser(HttpServletRequest request)
-        throws AuthenticationException {
-        SwitchUserToken targetUserRequest;
-
+    protected Authentication attemptSwitchUser(HttpServletRequest request) throws AuthenticationException {
         String username = request.getParameter(this.usernameParameter);
-
         if (username == null) {
             username = "";
         }
-
-        if (this.logger.isDebugEnabled()) {
-            this.logger.debug("Attempt to switch to user [" + username + "]");
-        }
-
+        this.logger.debug(LogMessage.format("Attempting to switch to user [%s]", username));
         UserDetails targetUser = this.userDetailsService.loadUserByUsername(username);
         this.userDetailsChecker.check(targetUser);
-
-        // OK, create the switch user token
-        targetUserRequest = createSwitchUserToken(request, targetUser);
-
-        if (this.logger.isDebugEnabled()) {
-            this.logger.debug("Switch User Token [" + targetUserRequest + "]");
-        }
-
-        // publish event
+        Authentication targetUserRequest = createSwitchUserToken(request, targetUser);
+        this.logger.debug(LogMessage.format("Switch User Token [%s]", targetUserRequest));
         if (this.eventPublisher != null) {
             this.eventPublisher.publishEvent(new AuthenticationSwitchUserEvent(
-                SecurityContextHolder.getContext().getAuthentication(), targetUser));
+                this.securityContextHolderStrategy.getContext().getAuthentication(), targetUser));
         }
-
         return targetUserRequest;
     }
 
     /**
-     * Attempt to exit from an already switched user.
+     * Attempt to exit from an already switched user, restoring the original authentication.
      *
-     * @param request The http servlet request
+     * <p>Unlike the upstream {@code SwitchUserFilter}, this implementation reloads the
+     * original user from the {@link UserDetailsService} and re-validates their account
+     * status before restoring their authentication. This prevents a stale token snapshot
+     * from reinstating revoked authorities or a disabled/locked account.
      *
-     * @return The original <code>Authentication</code> object or
-     * <code>null</code> otherwise.
-     *
-     * @throws AuthenticationCredentialsNotFoundException If no
-     * <code>Authentication</code> associated with this request.
+     * @param request the HTTP servlet request
+     * @return the original {@link Authentication} object
+     * @throws AuthenticationCredentialsNotFoundException if no switched authentication exists
      */
     protected Authentication attemptExitUser(HttpServletRequest request)
         throws AuthenticationCredentialsNotFoundException {
-        // need to check to see if the current user has a SwitchUserGrantedAuthority
-        Authentication current = SecurityContextHolder.getContext().getAuthentication();
-
-        if (null == current) {
-            throw new AuthenticationCredentialsNotFoundException(
-                this.messages.getMessage("SwitchUserFilter.noCurrentUser",
-                                         "No current user associated with this request"));
+        Authentication current = this.securityContextHolderStrategy.getContext().getAuthentication();
+        if (current == null) {
+            throw new AuthenticationCredentialsNotFoundException(this.messages.getMessage(
+                "SwitchUserFilter.noCurrentUser", "No current user associated with this request"));
         }
-
-        // check to see if the current user did actual switch to another user
-        // if so, get the original source user so we can switch back
         Authentication original = getSourceAuthentication(current);
-
         if (original == null) {
-            this.logger.debug("Could not find original user Authentication object!");
-            throw new AuthenticationCredentialsNotFoundException(
-                this.messages.getMessage("SwitchUserFilter.noOriginalAuthentication",
-                                         "Could not find original Authentication object"));
+            this.logger.debug("Failed to find original user");
+            throw new AuthenticationCredentialsNotFoundException(this.messages.getMessage(
+                "SwitchUserFilter.noOriginalAuthentication", "Failed to find original user"));
         }
 
-        // get the source user details
+        // Reload and re-validate the original user to prevent stale token restoration.
         UserDetails originalUser = null;
-        Object obj = original.getPrincipal();
-
-        if ((obj != null) && obj instanceof UserDetails) {
-            originalUser = (UserDetails) obj;
+        if (original.getPrincipal() instanceof UserDetails storedDetails) {
+            UserDetails freshDetails = this.userDetailsService.loadUserByUsername(storedDetails.getUsername());
+            this.userDetailsChecker.check(freshDetails);
+            SwitchUserToken freshToken = new SwitchUserToken(
+                freshDetails, freshDetails.getPassword(), freshDetails.getAuthorities());
+            freshToken.setDetails(original.getDetails());
+            original = freshToken;
+            originalUser = freshDetails;
         }
 
-        // publish event
         if (this.eventPublisher != null) {
-            this.eventPublisher.publishEvent(
-                new AuthenticationSwitchUserEvent(current, originalUser));
+            this.eventPublisher.publishEvent(new AuthenticationSwitchUserEvent(current, originalUser));
         }
-
         return original;
     }
 
     /**
-     * Create a switch user token that contains an additional
-     * <code>GrantedAuthority</code>
-     * that contains the original <code>Authentication</code> object.
+     * Create a switch user token that embeds the current {@link Authentication} inside a
+     * {@link SwitchUserGrantedAuthority} so that the switch can later be reversed.
      *
-     * @param request The http servlet request.
-     * @param targetUser The target user
+     * <p>This method uses {@link SwitchUserToken} instead of
+     * {@code UsernamePasswordAuthenticationToken}. This is the core fix for
+     * <a href="https://github.com/spring-projects/spring-security/issues/9027">
+     * spring-security#9027</a>: standard header-based auth filters do not recognise this
+     * token type and will not overwrite the switched context on subsequent requests.
      *
-     * @return The authentication token
-     *
-     * @see SwitchUserGrantedAuthority
+     * @param request    the HTTP servlet request
+     * @param targetUser the target user
+     * @return the switch user token
      */
-    private SwitchUserToken createSwitchUserToken(
-        HttpServletRequest request, UserDetails targetUser) {
-
-        SwitchUserToken targetUserRequest;
-
-        // grant an additional authority that contains the original Authentication object
-        // which will be used to 'exit' from the current switched user.
-        Authentication currentAuth;
-
-        try {
-            // SEC-1763. Check first if we are already switched.
-            currentAuth = attemptExitUser(request);
-        }
-        catch (AuthenticationCredentialsNotFoundException e) {
-            currentAuth = SecurityContextHolder.getContext().getAuthentication();
-        }
-
+    private SwitchUserToken createSwitchUserToken(HttpServletRequest request, UserDetails targetUser) {
+        Authentication currentAuthentication = getCurrentAuthentication(request);
+        Assert.notNull(currentAuthentication, "currentAuthentication cannot be null");
         GrantedAuthority switchAuthority = new SwitchUserGrantedAuthority(
-            this.switchAuthorityRole, currentAuth);
-
-        // get the original authorities
+            this.switchAuthorityRole, currentAuthentication);
         Collection<? extends GrantedAuthority> orig = targetUser.getAuthorities();
-
-        // Allow subclasses to change the authorities to be granted
         if (this.switchUserAuthorityChanger != null) {
-            orig = this.switchUserAuthorityChanger.modifyGrantedAuthorities(targetUser,
-                                                                            currentAuth, orig);
+            orig = this.switchUserAuthorityChanger.modifyGrantedAuthorities(targetUser, currentAuthentication, orig);
         }
-
-        // add the new switch user authority
         List<GrantedAuthority> newAuths = new ArrayList<>(orig);
         newAuths.add(switchAuthority);
-
-        // create the new authentication token
-        targetUserRequest = new SwitchUserToken(targetUser,
-                                                targetUser.getPassword(), newAuths);
-
-        // set details
-        targetUserRequest
-            .setDetails(this.authenticationDetailsSource.buildDetails(request));
-
+        // KEY DIVERGENCE FROM UPSTREAM: use SwitchUserToken, not UsernamePasswordAuthenticationToken.
+        SwitchUserToken targetUserRequest = new SwitchUserToken(
+            targetUser, targetUser.getPassword(), newAuths);
+        targetUserRequest.setDetails(this.authenticationDetailsSource.buildDetails(request));
         return targetUserRequest;
     }
 
-    /**
-     * Find the original <code>Authentication</code> object from the current
-     * user's granted authorities. A successfully switched user should have a
-     * <code>SwitchUserGrantedAuthority</code> that contains the original source
-     * user <code>Authentication</code> object.
-     *
-     * @param current The current <code>Authentication</code> object
-     *
-     * @return The source user <code>Authentication</code> object or
-     * <code>null</code> otherwise.
-     */
-    private Authentication getSourceAuthentication(Authentication current) {
+    private @Nullable Authentication getCurrentAuthentication(HttpServletRequest request) {
+        try {
+            // SEC-1763. Check first if we are already switched.
+            return attemptExitUser(request);
+        }
+        catch (AuthenticationCredentialsNotFoundException ex) {
+            return this.securityContextHolderStrategy.getContext().getAuthentication();
+        }
+    }
+
+    private @Nullable Authentication getSourceAuthentication(Authentication current) {
         Authentication original = null;
-
-        // iterate over granted authorities and find the 'switch user' authority
         Collection<? extends GrantedAuthority> authorities = current.getAuthorities();
-
         for (GrantedAuthority auth : authorities) {
-            // check for switch user type of authority
             if (auth instanceof SwitchUserGrantedAuthority) {
                 original = ((SwitchUserGrantedAuthority) auth).getSource();
-                this.logger.debug("Found original switch user granted authority ["
-                    + original + "]");
+                this.logger.debug(LogMessage.format("Found original switch user granted authority [%s]", original));
             }
         }
-
         return original;
     }
 
-    /**
-     * Checks the request URI for the presence of <code>exitUserUrl</code>.
-     *
-     * @param request The http servlet request
-     *
-     * @return <code>true</code> if the request requires a exit user,
-     * <code>false</code> otherwise.
-     *
-     * @see org.springframework.security.web.authentication.switchuser.SwitchUserFilter#setExitUserUrl(String)
-     */
     protected boolean requiresExitUser(HttpServletRequest request) {
         return this.exitUserMatcher.matches(request);
     }
 
-    /**
-     * Checks the request URI for the presence of <code>switchUserUrl</code>.
-     *
-     * @param request The http servlet request
-     *
-     * @return <code>true</code> if the request requires a switch,
-     * <code>false</code> otherwise.
-     *
-     * @see org.springframework.security.web.authentication.switchuser.SwitchUserFilter#setSwitchUserUrl(String)
-     */
     protected boolean requiresSwitchUser(HttpServletRequest request) {
         return this.switchUserMatcher.matches(request);
     }
 
     @Override
-    public void setApplicationEventPublisher(ApplicationEventPublisher eventPublisher)
-        throws BeansException {
+    public void setApplicationEventPublisher(ApplicationEventPublisher eventPublisher) throws BeansException {
         this.eventPublisher = eventPublisher;
     }
 
     public void setAuthenticationDetailsSource(
-        AuthenticationDetailsSource<HttpServletRequest, ?> authenticationDetailsSource) {
-        Assert.notNull(authenticationDetailsSource,
-                       "AuthenticationDetailsSource required");
+            AuthenticationDetailsSource<HttpServletRequest, ?> authenticationDetailsSource) {
+        Assert.notNull(authenticationDetailsSource, "AuthenticationDetailsSource required");
         this.authenticationDetailsSource = authenticationDetailsSource;
     }
 
@@ -417,121 +326,53 @@ public class FixedSwitchUserFilter extends GenericFilterBean
         this.messages = new MessageSourceAccessor(messageSource);
     }
 
-    /**
-     * Sets the authentication data access object.
-     *
-     * @param userDetailsService The <code>UserDetailService</code> which will be
-     * used to load information for the user that is being switched to.
-     */
     public void setUserDetailsService(UserDetailsService userDetailsService) {
         this.userDetailsService = userDetailsService;
     }
 
-    /**
-     * Set the URL to respond to exit user processing.
-     *
-     * @param exitUserUrl The exit user URL.
-     */
     public void setExitUserUrl(String exitUserUrl) {
         Assert.isTrue(UrlUtils.isValidRedirectUrl(exitUserUrl),
                       "exitUserUrl cannot be empty and must be a valid redirect URL");
         this.exitUserMatcher = createMatcher(exitUserUrl);
     }
 
-    /**
-     * Set the matcher to respond to exit user processing. This is a shortcut
-     * for {@link #setExitUserMatcher(RequestMatcher)}
-     *
-     * @param exitUserMatcher The exit matcher to use
-     */
     public void setExitUserMatcher(RequestMatcher exitUserMatcher) {
         Assert.notNull(exitUserMatcher, "exitUserMatcher cannot be null");
         this.exitUserMatcher = exitUserMatcher;
     }
 
-    /**
-     * Set the URL to respond to switch user processing. This is a shortcut for
-     * {@link #setSwitchUserMatcher(RequestMatcher)}
-     *
-     * @param switchUserUrl The switch user URL.
-     */
     public void setSwitchUserUrl(String switchUserUrl) {
         Assert.isTrue(UrlUtils.isValidRedirectUrl(switchUserUrl),
                       "switchUserUrl cannot be empty and must be a valid redirect URL");
         this.switchUserMatcher = createMatcher(switchUserUrl);
     }
 
-    /**
-     * Set the matcher to respond to switch user processing.
-     *
-     * @param switchUserMatcher The switch user matcher.
-     */
     public void setSwitchUserMatcher(RequestMatcher switchUserMatcher) {
         Assert.notNull(switchUserMatcher, "switchUserMatcher cannot be null");
         this.switchUserMatcher = switchUserMatcher;
     }
 
-    /**
-     * Sets the URL to go to after a successful switch / exit user request. Use
-     * {@link #setSuccessHandler(AuthenticationSuccessHandler) setSuccessHandler}
-     * instead if you need more customized behaviour.
-     *
-     * @param targetUrl The target url.
-     */
     public void setTargetUrl(String targetUrl) {
         this.targetUrl = targetUrl;
     }
 
-    /**
-     * Used to define custom behaviour on a successful switch or exit user.
-     * <p>
-     * Can be used instead of setting <code>targetUrl</code>.
-     *
-     * @param successHandler
-     */
     public void setSuccessHandler(AuthenticationSuccessHandler successHandler) {
         Assert.notNull(successHandler, "successHandler cannot be null");
         this.successHandler = successHandler;
     }
 
-    /**
-     * Sets the URL to which a user should be redirected if the switch fails.
-     * For example, this might happen because the account they are attempting to
-     * switch to is invalid (the user doesn't exist, account is locked etc).
-     * <p>
-     * If not set, an error message will be written to the response.
-     * <p>
-     * Use
-     * {@link #setFailureHandler(AuthenticationFailureHandler) failureHandler}
-     * instead if you need more customized behaviour.
-     *
-     * @param switchFailureUrl the url to redirect to.
-     */
     public void setSwitchFailureUrl(String switchFailureUrl) {
         Assert.isTrue(UrlUtils.isValidRedirectUrl(switchFailureUrl),
                       "switchFailureUrl must be a valid redirect URL");
         this.switchFailureUrl = switchFailureUrl;
     }
 
-    /**
-     * Used to define custom behaviour when a switch fails.
-     * <p>
-     * Can be used instead of setting <code>switchFailureUrl</code>.
-     *
-     * @param failureHandler
-     */
     public void setFailureHandler(AuthenticationFailureHandler failureHandler) {
         Assert.notNull(failureHandler, "failureHandler cannot be null");
         this.failureHandler = failureHandler;
     }
 
-    /**
-     * @param switchUserAuthorityChanger to use to fine-tune the authorities
-     * granted to subclasses (may be null if SwitchUserFilter should not
-     * fine-tune the authorities)
-     */
-    public void setSwitchUserAuthorityChanger(
-        SwitchUserAuthorityChanger switchUserAuthorityChanger) {
+    public void setSwitchUserAuthorityChanger(SwitchUserAuthorityChanger switchUserAuthorityChanger) {
         this.switchUserAuthorityChanger = switchUserAuthorityChanger;
     }
 
@@ -539,28 +380,40 @@ public class FixedSwitchUserFilter extends GenericFilterBean
         this.userDetailsChecker = userDetailsChecker;
     }
 
-    /**
-     * Allows the parameter containing the username to be customized.
-     *
-     * @param usernameParameter the parameter name. Defaults to {@code username}
-     */
     public void setUsernameParameter(String usernameParameter) {
         this.usernameParameter = usernameParameter;
     }
 
-    /**
-     * Allows the role of the switchAuthority to be customized.
-     *
-     * @param switchAuthorityRole the role name. Defaults to
-     * {@link #ROLE_PREVIOUS_ADMINISTRATOR}
-     */
     public void setSwitchAuthorityRole(String switchAuthorityRole) {
         Assert.notNull(switchAuthorityRole, "switchAuthorityRole cannot be null");
         this.switchAuthorityRole = switchAuthorityRole;
     }
 
+    /**
+     * Sets the {@link SecurityContextHolderStrategy} to use. The default action is to use
+     * the {@link SecurityContextHolderStrategy} stored in {@link SecurityContextHolder}.
+     *
+     * @since Spring Security 5.8
+     */
+    public void setSecurityContextHolderStrategy(SecurityContextHolderStrategy securityContextHolderStrategy) {
+        Assert.notNull(securityContextHolderStrategy, "securityContextHolderStrategy cannot be null");
+        this.securityContextHolderStrategy = securityContextHolderStrategy;
+    }
+
+    /**
+     * Sets the {@link SecurityContextRepository} used to save the {@link SecurityContext}
+     * after a successful switch or exit. The default is
+     * {@link HttpSessionSecurityContextRepository}.
+     *
+     * @param securityContextRepository the repository to use; cannot be null
+     * @since Spring Security 5.7.7
+     */
+    public void setSecurityContextRepository(SecurityContextRepository securityContextRepository) {
+        Assert.notNull(securityContextRepository, "securityContextRepository cannot be null");
+        this.securityContextRepository = securityContextRepository;
+    }
+
     private static RequestMatcher createMatcher(String pattern) {
-        PathPatternRequestMatcher matcher = PathPatternRequestMatcher.withDefaults().matcher(pattern);
-        return matcher;
+        return pathPattern(HttpMethod.POST, pattern);
     }
 }

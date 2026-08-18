@@ -10,7 +10,7 @@ impersonation.
 ---
 
 Spring Security's built-in `SwitchUserFilter` lets privileged users 
-(e.g. `ROLE_ADMIN`) impersonate other users — similar to Unix's `su`.
+(e.g. `ROLE_ADMIN`) impersonate other users - similar to Unix's `su`.
 However, in browser-based applications that use header-based authentication 
 (Basic Auth or Bearer tokens), every subsequent request carries the original 
 `Authorization` header by design. Standard security filters process that header
@@ -20,13 +20,13 @@ and reset the `SecurityContext` back to the original user, **undoing the switch 
 
 This library solves the problem with two components:
 
-1. **`SwitchUserToken`** — A custom `AbstractAuthenticationToken` (not a 
+1. **`SwitchUserToken`** A custom `AbstractAuthenticationToken` (not a 
 `UsernamePasswordAuthenticationToken` which the standard SwitchUserFilter uses).
 Because `BasicAuthenticationFilter`, `BearerTokenAuthenticationFilter`, and 
 similar filters only replace token types they recognize, this custom token is 
 left untouched and thus the switch persists across requests.
 
-2. **`FixedSwitchUserFilter`** — A drop-in replacement for Spring Security's
+2. **`FixedSwitchUserFilter`** A drop-in replacement for Spring Security's
 `SwitchUserFilter` that uses `SwitchUserToken` internally. It stores the
 original admin's `Authentication` object inside a `SwitchUserGrantedAuthority`
 on the switched token, enabling a clean exit back to the original user at any 
@@ -46,7 +46,7 @@ time.
 
 This library is a Spring Boot starter. When it is on the classpath, it automatically:
 
-1. **Registers a `FixedSwitchUserFilter` bean** configured from `spring.security.switch-user.*` properties — as long as a `UserDetailsService` bean is present and no `FixedSwitchUserFilter` or `SwitchUserFilter` bean is already defined.
+1. **Registers a `FixedSwitchUserFilter` bean** configured from `spring.security.switch-user.*` properties - as long as a `UserDetailsService` bean is present and no `FixedSwitchUserFilter` or `SwitchUserFilter` bean is already defined.
 
 2. **Registers a `SecurityFilterChain` bean** named `switchUserSecurityFilterChain` (order 1) that:
    - Matches only the switch and exit URLs
@@ -163,18 +163,34 @@ When using manual configuration, all of these setters are available on `FixedSwi
 |---------------------------------------------------------------|-----------------------------------------------|-------------|
 | `setUserDetailsService(UserDetailsService)`                   | *(required)*                                  | Service to load target user details |
 | `setTargetUrl(String)`                                        | *(required unless `setSuccessHandler` used)*  | Redirect URL after successful switch or exit |
-| `setSuccessHandler(AuthenticationSuccessHandler)`             | —                                             | Custom handler for switch/exit success; mutually exclusive with `targetUrl` |
+| `setSuccessHandler(AuthenticationSuccessHandler)`             |                                               | Custom handler for switch/exit success; mutually exclusive with `targetUrl` |
 | `setSwitchFailureUrl(String)`                                 | *(write error to response)*                   | Redirect URL when switch fails |
-| `setFailureHandler(AuthenticationFailureHandler)`             | —                                             | Custom handler for switch failure; mutually exclusive with `switchFailureUrl` |
+| `setFailureHandler(AuthenticationFailureHandler)`             |                                               | Custom handler for switch failure; mutually exclusive with `switchFailureUrl` |
 | `setSwitchUserUrl(String)`                                    | `/login/impersonate`                          | URL that triggers a user switch |
-| `setSwitchUserMatcher(RequestMatcher)`                        | —                                             | Custom matcher for the switch URL |
+| `setSwitchUserMatcher(RequestMatcher)`                        |                                               | Custom matcher for the switch URL |
 | `setExitUserUrl(String)`                                      | `/logout/impersonate`                         | URL that triggers exit from impersonation |
-| `setExitUserMatcher(RequestMatcher)`                          | —                                             | Custom matcher for the exit URL |
+| `setExitUserMatcher(RequestMatcher)`                          |                                               | Custom matcher for the exit URL |
 | `setUsernameParameter(String)`                                | `username`                                    | Request parameter name containing the target username |
 | `setSwitchAuthorityRole(String)`                              | `ROLE_PREVIOUS_ADMINISTRATOR`                 | Authority role name embedded in the token to track the original user |
-| `setSwitchUserAuthorityChanger(SwitchUserAuthorityChanger)`   | —                                             | Hook to customise the authorities granted to the switched user |
+| `setSwitchUserAuthorityChanger(SwitchUserAuthorityChanger)`   |                                               | Hook to customise the authorities granted to the switched user |
 | `setUserDetailsChecker(UserDetailsChecker)`                   | `AccountStatusUserDetailsChecker`             | Validates the target account is active, non-locked, etc. |
 | `setAuthenticationDetailsSource(AuthenticationDetailsSource)` | `WebAuthenticationDetailsSource`              | Builds authentication details from the request |
+| `setSecurityContextHolderStrategy(SecurityContextHolderStrategy)` | `SecurityContextHolder.getContextHolderStrategy()` | Strategy used to get/set the `SecurityContext` |
+| `setSecurityContextRepository(SecurityContextRepository)`     | `HttpSessionSecurityContextRepository`        | Repository used to persist the `SecurityContext` after a switch or exit |
+
+## Security
+
+### HTTP method restriction
+
+Both the switch URL and the exit URL only respond to **`POST` requests**. `GET` (and all other methods) are rejected at the filter level. This prevents CSRF attacks via simple `<img>` or `<a href>` links that could otherwise trick an authenticated admin into involuntarily switching identity.
+
+When using the auto-configured `SecurityFilterChain`, `GET` requests to these URLs are blocked with `403 Forbidden` before the filter is reached (defence-in-depth).
+
+Ensure your application's CSRF protection is enabled (the Spring Security default) so that `POST` requests to these URLs also require a valid CSRF token.
+
+### Account re-validation on exit
+
+When an admin exits an impersonation session, the original user is **reloaded from the `UserDetailsService`** and their account status is **re-checked** before the authentication is restored. This prevents a stale snapshot from reinstating revoked roles or re-enabling a disabled/locked account that was valid at switch time but has since been modified.
 
 ## License
 
